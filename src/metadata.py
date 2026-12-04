@@ -1,12 +1,9 @@
 import csv
 import hashlib
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, fields, replace
+from datetime import date
 from pathlib import Path
-
-_BRISTOL_DATES = {f"2023Aug{day}": f"2023-08-{day}" for day in range(14, 21)}
-_BRISTOL_FRAME = re.compile(r"[0-9]{5}_([123])\.jpg")
 
 
 @dataclass(frozen=True)
@@ -28,17 +25,18 @@ def index_dataset(root: Path) -> list[FrameRecord]:
     for path in root.glob("Global/camera_[123]/*/*/*.jpg"):
         _, camera_id, day, cow_id, _ = path.relative_to(root).parts
         if path.is_file() and path.resolve() == path:
+            _validate_date(day)
             records.append(_frame_record(root, path, camera_id, day, cow_id))
-
-    for day in _BRISTOL_DATES:
-        for path in (root / day).glob("*/*.jpg"):
-            match = _BRISTOL_FRAME.fullmatch(path.name)
-            if match and path.is_file() and path.resolve() == path:
-                camera_id = f"camera_{match[1]}"
-                records.append(
-                    _frame_record(root, path, camera_id, day, path.parent.name)
-                )
     return sorted(records, key=lambda record: record.relative_path)
+
+
+def _validate_date(day: str) -> None:
+    try:
+        if date.fromisoformat(day).isoformat() == day:
+            return
+    except (TypeError, ValueError):
+        pass
+    raise ValueError(f"Expected a calendar date in YYYY-MM-DD format, got {day!r}")
 
 
 def _frame_record(
@@ -50,7 +48,7 @@ def _frame_record(
         cow_id=cow_id,
         coat_group="unassigned",
         camera_id=camera_id,
-        date=_BRISTOL_DATES.get(day, day),
+        date=day,
         source_dataset="MultiCamCows2024",
         relative_path=path.relative_to(root).as_posix(),
         sha256=sha256,

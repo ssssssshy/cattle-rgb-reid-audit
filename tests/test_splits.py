@@ -81,3 +81,17 @@ def test_split_rejects_missing_or_invalid_assignment(
 ) -> None:
     with pytest.raises(ValueError, match="2024-01-01"):
         build_splits(index_dataset(tmp_path), mapping)
+
+
+@pytest.mark.parametrize("day", ["2023-8-14", "2023Aug14", "20230814", "2023-02-29"])
+def test_split_rejects_noncanonical_date_map_keys(day: str) -> None:
+    with pytest.raises(ValueError, match=rf"YYYY-MM-DD.*{day}"):
+        build_splits([], {"2023-08-14": "train", day: "test"})
+
+
+def test_split_rejects_noncanonical_date_in_supplied_record(
+    tmp_path: Path, two_frame_paths: list[Path], date_to_split: dict[str, str]
+) -> None:
+    first, second = index_dataset(tmp_path)
+    with pytest.raises(ValueError, match=r"YYYY-MM-DD.*2024-1-01"):
+        build_splits([first, replace(second, date="2024-1-01")], date_to_split)

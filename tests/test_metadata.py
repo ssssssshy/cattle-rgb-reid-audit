@@ -71,29 +71,18 @@ def test_ambiguous_frames_do_not_gain_pass_id(tmp_path: Path) -> None:
     assert all(record.pass_id is None for record in records)
 
 
-def test_index_accepts_bristol_layout_without_inferring_passes(tmp_path: Path) -> None:
-    paths = [
-        write_frame(tmp_path, f"2023Aug14/001/00024_{camera}.jpg")
-        for camera in (3, 1, 2)
-    ]
-    for path in (
-        "2023Aug14/001/00024_0.jpg",
-        "2023Aug14/001/00024_4.jpg",
-        "2023Aug14/001/24_2.jpg",
-        "Pseudo/2023Aug14/001/00024_1.jpg",
-    ):
-        write_frame(tmp_path, path)
-    records = index_dataset(tmp_path)
-    assert [record.relative_path for record in records] == sorted(paths)
-    assert [record.camera_id for record in records] == [
-        "camera_1",
-        "camera_2",
-        "camera_3",
-    ]
-    assert {record.date for record in records} == {"2023-08-14"}
-    assert all(record.pass_id is None for record in records)
-    assert {record.sync_status for record in records} == {"session_only"}
-    assert {record.coat_group for record in records} == {"unassigned"}
+def test_index_only_reads_global_layout(tmp_path: Path) -> None:
+    accepted = write_frame(tmp_path, "Global/camera_1/2023-08-14/001/frame.jpg")
+    write_frame(tmp_path, "2023Aug14/001/00024_2.jpg")
+    assert [record.relative_path for record in index_dataset(tmp_path)] == [accepted]
+
+
+@pytest.mark.parametrize("day", ["2023-8-14", "2023Aug14", "20230814", "2023-02-29"])
+def test_index_rejects_noncanonical_calendar_dates(tmp_path: Path, day: str) -> None:
+    write_frame(tmp_path, "Global/camera_1/2023-08-14/001/first.jpg")
+    write_frame(tmp_path, f"Global/camera_2/{day}/001/second.jpg")
+    with pytest.raises(ValueError, match=rf"YYYY-MM-DD.*{day}"):
+        index_dataset(tmp_path)
 
 
 def test_confirmed_pass_links_three_cameras_and_keeps_date(tmp_path: Path) -> None:

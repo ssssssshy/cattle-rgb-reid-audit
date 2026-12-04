@@ -2,7 +2,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from .metadata import FrameRecord, _write_records_csv
+from .metadata import FrameRecord, _validate_date, _write_records_csv
 
 
 @dataclass(frozen=True)
@@ -14,6 +14,7 @@ def build_splits(
     records: Sequence[FrameRecord], date_to_split: Mapping[str, str]
 ) -> list[SplitRecord]:
     for day, split in date_to_split.items():
+        _validate_date(day)
         if split not in {"train", "val", "test"}:
             raise ValueError(f"Invalid split {split!r} for date {day}")
 
@@ -21,6 +22,7 @@ def build_splits(
     pass_splits: dict[str, str] = {}
     splits = []
     for record in records:
+        _validate_date(record.date)
         if record.date not in date_to_split:
             raise ValueError(f"Missing split assignment for date {record.date}")
         split = date_to_split[record.date]
