@@ -1,28 +1,125 @@
 # Repository Guidelines
 
+## Project Goal & Scientific Principle
+
+Этот репозиторий предназначен для экспериментальной проверки гипотезы: **может ли нейросеть (только по RGB-изображениям с потолочных и наклонных камер по туловищу, без карт глубины/LiDAR и без фронтальных камер на морду) надёжно идентифицировать отдельных особей КРС в реальном смешанном стаде**, где ~80% животных имеют выраженный рисунок шкуры, а ~20% — однотонные (чисто чёрные, чисто белые или без различимых пятен сверху).
+
+- **Главная исследовательская ось:** сравнить потолок качества **одной верхней камеры (top-down RGB)** против **мультиракурсного RGB-фингерпринта** (агрегация эмбеддингов с 2–3 потолочно-наклонных камер по туловищу).
+- **Эксплуатационные ограничения фермы:** фронтальные камеры на морду/носовое зеркало и дополнительная подсветка исключены из скоупа; 3D-камеры глубины (RGB-D) и LiDAR не используются.
+- Подход строго нейтральный: фиксируем реальные границы применимости на каждой подгруппе стада, не «подгоняя» средние метрики.
+- Любой результат должен быть воспроизводимым и подтверждён аудитом на утечку данных (data leakage) и опору на фон (shortcut learning).
+
 ## Project Structure & Module Organization
 
-The repository is starting from an empty Git history. When adding the first implementation, use the chosen toolchain’s standard layout and document where source code, tests, fixtures, and assets live. Add directories as they become necessary.
+Репозиторий стартует с чистого Git-коммита. По мере развития проекта придерживайтесь следующей структуры:
+
+- `docs/` — спецификация (`SPEC.md`) и пошаговый план (`PLAN.md`), утверждённые до начала разработки.
+- `data/` — данные (исключить из Git через `.gitignore`):
+  - `data/raw/` — исходные датасеты (не изменять вручную).
+  - `data/processed/` — предобработанные кропы, маски сегментации, кэш эмбеддингов, единый индекс метаданных (`metadata.csv` с полями `cow_id`, `coat_group`, `camera_id`, `date`, `pass_id`, `source_dataset`) и таблицы разбиений (`splits.csv`).
+- `src/` — основной исходный код (индексатор датасета, препроцессинг, маскирование фона, `Coat Ablation`, `Corruption Benchmarking`, модели single-view и multi-view fusion, метрики, контрфактические тесты).
+- `configs/` — YAML/JSON-конфиги экспериментов (гиперпараметры, режимы камер, пути, seed).
+- `experiments/` — скрипты запуска и сохранённые сводки прогонов (`experiments/runs/<run_id>/{config.yaml, env.json, metrics.json}`; тяжёлые чекпоинты хранить вне Git).
+- `reports/` — итоговые графики, таблицы по подгруппам, матрицы ошибок и визуализации (Grad-CAM / UMAP / примеры сбоев).
+- `tests/` — автотесты и легковесная фикстура `tests/fixtures/smoke_dataset` (включая проверки на отсутствие утечек по дням/проходам и камерам).
+
+## Dataset Composition & Modality Rules
+
+1. **Только потолочно-наклонные RGB-камеры:** без RGB-D/LiDAR и без фронтальных камер на морду.
+2. **Основной датасет (`MultiCamCows2024`):**
+   - Входная структура: `Global/camera_{1,2,3}/{date}/{cow_id}/*.jpg`.
+   - Папки `Pseudo` и объединённая `camera_0` игнорируются во избежание дублей и авто-шума.
+   - Парсинг путей пишется кроссплатформенно через `pathlib` (не переиспользовать авторский `MultiCamDailyCows2023.py`).
+   - В EDA проверяется формат имён `.jpg` на наличие таймстемпов или `tracklet_id` для синхронизации проходов между камерами.
+3. **Стратификация стада (80/20):**
+   - `spotted` (~80%): коровы с выраженным рисунком шкуры.
+   - `solid_black` / `solid_white` (~20%): контролируемая **Shading-Preserving Coat Ablation** (минимум 9 чисто чёрных и 9 чисто белых ID с сохранением теней/освещения и строгим контролем кромки маски) + отдельный разбор естественно слабопятнистых особей из датасета.
+   - Внутри каждой однотонной подгруппы должно быть достаточно разных особей одного цвета, чтобы исключить тривиальную классификацию «чёрная против белой».
+4. **Независимый контроль других пород (без склейки коровников):**
+   - Запрещено смешивать разные фермы в один `train/test` без `foreground-only` (иначе модель выучит фон коровника). При подключении реальных однотонных пород (например, `HanwooReID`) они прогоняются как отдельный независимый контрольный блок тем же пайплайном.
+
+## Validation & Experiment Protocol (CRITICAL)
+
+1. **Защита от утечек в мультиракурсе (No Naive Random Split):**
+   - Запрещено случайное разбиение по кадрам (`image-random split`).
+   - Разбиение `train / val / test` должно быть строго **групповым по дням (`date`, cross-day split)**: синхронные кадры одного дня/прохода с разных камер не имеют права попадать одновременно в `train`, `val` и `test`.
+2. **Два обязательных режима сравнения:**
+   - **Single-view Baseline:** только одна камера сверху (top-down RGB).
+   - **Multi-view Fingerprint:** агрегация $L_2$-нормированных эмбеддингов с 2 и 3 потолочно-наклонных камер прохода/сессии.
+3. **Постановка задачи (Closed-Set vs. Open-Set):**
+   - Явно фиксируйте режим: `Closed-Set` или `Open-Set` (Deep Metric Learning / Re-ID).
+   - Основные метрики: `Rank-1`, `mAP`, а для `Open-Set` — `EER` и `TAR@FAR`.
+4. **Обязательный стратифицированный отчёт:**
+   - Запрещено публиковать только одну «среднюю» метрику по всему стаду. Каждый прогон обязан выводить метрики отдельно для: `All`, `Spotted (80%)`, `Solid Black`, `Solid White`.
+5. **Контрфактическая проверка (Shortcut Learning Audit):**
+   - Для ключевых моделей обязательно проводить абляцию:
+     - **Full image** — исходный кадр.
+     - **Foreground-only** — фон полностью удалён/заменён, оставлена только корова.
+     - **Background / Silhouette-only** — текстура шкуры стёрта, оставлен фон и силуэт.
+   - Если на `Background / Silhouette-only` сохраняется высокая точность, результат считается артефактом фона/среды.
+6. **Воспроизводимость:**
+   - Каждый эксперимент фиксирует `random seed`, git commit hash, хэш `splits.csv` и конфиг в `experiments/runs/<run_id>/`.
+7. **Validation-Only Threshold Calibration (Open-Set):**
+   - Порог отсечения неизвестных/спорных особей (`tau`) калибруется строго на `val`-сплите. Подбор или корректировка порога по `test`-сплиту запрещены.
+8. **Corruption Benchmarking (Стресс-тест на реальную ферму):**
+   - Для финальных моделей обязателен прогон на деградированных кадрах: размытие движения (motion blur), синтетическое загрязнение шкуры и перекрытие 25% корпуса.
+9. **Zero-Shot Before Fine-Tuning:**
+   - Любое семейство моделей сначала оценивается в режиме замороженного предобученного энкодера (например, DINOv2 / MegaDescriptor) для получения чистого бейзлайна без риска переобучения на фон фермы.
 
 ## Build, Test, and Development Commands
 
-- `git status --short` lists changed and untracked files. Review the list before staging changes.
-- `git diff --check` checks unstaged changes to tracked files for whitespace errors. Use `git diff --cached --check` for staged changes, including newly added files.
+Стек проекта: Python 3.11+, `uv`, PyTorch, `timm`, `ultralytics` / `sam2`, `scikit-learn`, `pytest`, `ruff`.
 
-Add the exact commands for setup, building, running locally, linting, and testing when the project adopts a toolchain.
+Базовые проверки перед коммитом:
+
+- `git status --short` — проверить список изменённых и неотслеживаемых файлов (убедиться, что датасеты и веса моделей не попали в индекс).
+- `git diff --check` — проверить незаиндексированные изменения на ошибки пробелов.
+- `git diff --cached --check` — проверить заиндексированные изменения перед коммитом.
+
+Основные команды:
+
+- `uv sync` — установка зависимостей.
+- `uv run ruff check . && uv run ruff format --check .` — линтинг и форматирование.
+- `uv run pytest -q` — запуск юнит-тестов и проверок на утечки данных.
+- `uv run python -m src.cli run --config configs/smoke.yaml --smoke` — сквозной дымовой тест пайплайна на CPU.
 
 ## Coding Style & Naming Conventions
 
-Use the chosen language’s standard formatter and naming conventions. Configure indentation and formatting alongside the first implementation so contributors can reproduce them. Use descriptive names for modules, tests, and fixtures, and keep formatting changes scoped to the task.
+- Используйте `ruff` (линтер + форматтер) и строгие type hints.
+- Называйте модули, конфиги и эксперименты описательно, например: `exp01_topdown_baseline.yaml`, `exp02_multiview_fingerprint.yaml`, `test_session_split_leakage.py`.
+- Не смешивайте рефакторинг/форматирование с изменением логики экспериментов в одном коммите.
 
 ## Testing Guidelines
 
-Document the test runner, how it discovers tests, and any coverage target when the first suite lands. Run the affected tests before submitting a change. For bug fixes, add a focused regression test when existing tests miss the behavior. Report the commands and outcomes in the pull request.
+- При добавлении пайплайна данных обязательно пишите тесты на:
+  - отсутствие пересечения `date` / `pass_id` между `train`, `val` и `test`;
+  - корректность масок для `foreground-only`, `shortcut-only` и `coat_ablation` (включая отсутствие утечки пятен по кромке маски);
+  - корректность агрегации мультиракурсных эмбеддингов и детерминированность препроцессинга;
+  - отсутствие подбора порога `tau` на `test`.
+- Запускайте затронутые тесты перед каждым коммитом и указывайте команды и результаты в описании PR.
 
 ## Commit & Pull Request Guidelines
 
-With no existing commit convention, use short, imperative subjects such as `Document repository setup`. In pull requests, describe the change and how you verified it, link the relevant issue if one exists, and include screenshots for visible interface changes.
+- Используйте короткие коммиты в повелительном наклонении, например: `Add dataset metadata builder`, `Implement multi-view fingerprint pooling`.
+- В PR описывайте цель изменения, как оно проверено, и прикладывайте стратифицированную сводку метрик (`All` / `Spotted` / `Solid Black` / `Solid White`), если менялась модель или данные.
 
 ## Performance Checks
 
-Measure bottlenecks and test durations before adjusting execution settings. Use a time-limited comparison on the target machine with representative inputs, warm-up, repeated runs, and realistic worker concurrency. Account for CPU affinity, cgroup limits, available memory, run-to-run variation, and the slowest worker. Prefer lower resource use when timings are close. Save the settings, measurements, and environment, code, and data versions. Check compatibility before reuse and keep settings fixed during experiment runs. Justify and validate changes to algorithm behavior or experiment budgets. Test worker hangs, failures, and cleanup. Use the designated server for heavy benchmarks and report measured results.
+- Измеряйте узкие места (загрузка мультиракурсных батчей с диска, аугментации, инференс) и время выполнения до оптимизации.
+- Сравнивайте настройки на репрезентативном подмножестве данных с прогревом (warm-up) и несколькими прогонами.
+- Учитывайте доступную RAM/VRAM, число воркеров даталоадера и стабильность от запуска к запуску; при близком времени выбирайте конфигурацию с меньшим потреблением ресурсов.
+- Сохраняйте параметры окружения, версии кода/данных и замеренные результаты; не меняйте настройки окружения посреди серии сравнительных экспериментов.
+
+## Multi-Agent & Superpowers Workflow
+
+- **Spec-First:** никакой реализации в `src/` до утверждения `docs/SPEC.md` (границы, метрики, критерии вердикта) и `docs/PLAN.md` через `superpowers`.
+- **Изоляция задач:** каждая задача из плана выполняется в отдельном `git worktree` по циклу TDD (`RED -> GREEN -> REFACTOR`).
+- **Минимальные правки:** при рефакторинге и багфиксах использовать минимальный скоуп изменений (принцип `ponytail`), не затрагивая несвязанные модули.
+- **Обязательный Adversarial Audit:** ни одна ветка с кодом данных, сплитов или метрик не мержится в `main` без проверки независимым агентом-ревьюером на утечки (time-synchronous leakage, camera shortcut, test-set threshold snooping).
+- **Ограничения инструментов:** запрещено использовать генерацию изображений (`imagegen`) для создания или аугментации данных датасета; код проекта пишется строго на Python (без переноса на Rust) и без эмодзи в коде и логах.
+
+## Compute Split & Smoke Fixture
+
+- **Локальное окружение (CPU / Codex App):** разработка, линтинг (`ruff`), юнит-тесты (`pytest`) и end-to-end прогоны на легковесной фикстуре `tests/fixtures/smoke_dataset` (флаг `--smoke`).
+- **Удалённый GPU (SSH):** сегментация, извлечение эмбеддингов и обучение на полном `MultiCamCows2024` (~36.5 GB). Запрещено скачивать полный датасет в рабочий каталог Git или запускать полный инференс на локальном CPU.
+- **Кэширование:** промежуточные маски и эмбеддинги сохраняются в `data/processed/` и переиспользуются между экспериментами.
