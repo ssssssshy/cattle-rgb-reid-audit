@@ -1,0 +1,9 @@
+/.venv/
+/data/
+/experiments/runs/
+__pycache__/
+*.egg-info/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
